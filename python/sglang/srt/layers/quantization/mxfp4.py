@@ -418,6 +418,37 @@ class Mxfp4Config(QuantizationConfig):
         )
         from sglang.srt.layers.quantization.w8a8_fp8 import W8A8Fp8Config
 
+        # Only opt in for explicitly channelwise FP8 modules in serialized SAIL models.
+        if (
+            _is_sail
+            and self.is_checkpoint_mxfp4_serialized
+            and prefix
+            and self.fp8_channelwise_layers
+        ):
+            from sglang.srt.layers.quantization.w8a8_fp8 import (
+                SailChannelwiseFP8Head,
+                SailPow2EngramWKV,
+            )
+            from sglang.srt.layers.vocab_parallel_embedding import ParallelLMHead
+
+            if (
+                prefix in self.fp8_channelwise_layers
+                or prefix.removeprefix("model.") in self.fp8_channelwise_layers
+            ):
+                if isinstance(layer, ParallelLMHead):
+                    return SailChannelwiseFP8Head(
+                        W8A8Fp8Config(is_checkpoint_fp8_serialized=True)
+                    )
+                if (
+                    isinstance(layer, LinearBase)
+                    and prefix.endswith(".engram.wkv")
+                    and os.path.expandvars("$SGLANG_SAIL_ENGRAM_WKV_POW2").lower()
+                    in ("1", "true")
+                ):
+                    return SailPow2EngramWKV(
+                        W8A8Fp8Config(is_checkpoint_fp8_serialized=True), prefix
+                    )
+
         # fp8 channelwise
         if self.fp8_channelwise_layers and should_ignore_layer(
             prefix,

@@ -3305,9 +3305,20 @@ class MQALayer(MqaAttentionBase):
             if self.wo_a_fp8 and _is_sail:
                 import deep_gemm
 
+                from sglang.srt.layers.quantization.mxfp4 import Mxfp4LinearMethod
+
                 T, G, D = o.shape
                 R = self.o_lora_rank
-                if isinstance(self.wo_a.quant_method, Fp8LinearMethod) and (
+                if isinstance(self.wo_a.quant_method, Mxfp4LinearMethod):
+                    # With one group per rank, the grouped projection is a single GEMM.
+                    if G != 1:
+                        raise NotImplementedError(
+                            "SAIL MXFP4 wo_a needs one group per TP rank"
+                        )
+                    output = self.wo_a.quant_method.apply(
+                        self.wo_a, o.reshape(T, D).contiguous()
+                    ).view(T, G, R)
+                elif isinstance(self.wo_a.quant_method, Fp8LinearMethod) and (
                     self.quant_config.weight_block_size is not None
                 ):
                     o_fp8, o_s = sglang_per_token_group_quant_fp8(
@@ -6032,6 +6043,28 @@ class DeepseekV4ForCausalLM(
                     and name.endswith(".wo_a.weight")
                     and loaded_weight.dtype != torch.float8_e4m3fn
                     and not (_is_sail and loaded_weight.dtype == torch.int8)
+                    and not (
+                        _is_sail
+                        and loaded_weight.dtype == torch.uint8
+                        and self.quant_config is not None
+                        and self.quant_config.get_name() == "mxfp4"
+                        and getattr(
+                            self.quant_config, "is_checkpoint_mxfp4_serialized", False
+                        )
+                        and getattr(
+                            params_dict.get(
+                                self.remap_weight_name_to_dpsk_hf_format(
+                                    name,
+                                    is_nextn=is_nextn,
+                                    num_hidden_layers=self.config.num_hidden_layers,
+                                    quant_config=self.quant_config,
+                                )
+                            ),
+                            "dtype",
+                            None,
+                        )
+                        == torch.uint8
+                    )
                 ):
                     raise ValueError(
                         f"FP8 wo_a is enabled but {name} has "
